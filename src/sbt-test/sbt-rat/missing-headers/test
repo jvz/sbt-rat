@@ -20,4 +20,4 @@
 # then it should fail
 -> ratCheck
 # and it should generate an asciidoc version
-$ exists target/rat.adoc
+> ratReportExists

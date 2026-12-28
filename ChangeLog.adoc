@@ -1,5 +1,16 @@
 = sbt-rat changelog
 
+== Version 0.8.0
+
+New Features::
+* Add support for sbt 2.x.
+* Support Java 8 up to the latest LTS.
+
+Changes::
+* Update to Apache Rat 0.17.
+* Drop support for sbt 0.13.x.
+* Publish to the Central Portal using sbt's built-in support instead of the deprecated sbt-sonatype plugin.
+
 == Version 0.7.0
 
 New Features::

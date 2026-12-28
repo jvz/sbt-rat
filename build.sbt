@@ -1,4 +1,3 @@
-import xerial.sbt.Sonatype.GitHubHosting
 import ReleaseTransformations._
 
 lazy val metadataSettings = Seq(
@@ -15,11 +14,49 @@ lazy val metadataSettings = Seq(
 )
 
 lazy val buildSettings = Seq(
-  sbtPlugin := true,
-  crossSbtVersions := Seq("0.13.17", "1.1.2"),
-  libraryDependencies += "org.apache.rat" % "apache-rat-core" % "0.13",
+  crossScalaVersions := Seq("2.12.21", "3.9.0"),
+  // Emit bytecode for the oldest JVM each sbt line supports: Java 8 for sbt 1.x, and Java 17 for sbt 2.
+  javacOptions ++= {
+    if (sys.props("java.specification.version") == "1.8") {
+      Nil
+    } else {
+      val release = if (scalaBinaryVersion.value == "3") {
+        "17"
+      } else {
+        "8"
+      }
+      Seq("--release", release)
+    }
+  },
+  scalacOptions ++= {
+    if (sys.props("java.specification.version") == "1.8") {
+      Nil
+    } else {
+      val release = if (scalaBinaryVersion.value == "3") {
+        "17"
+      } else {
+        "8"
+      }
+      Seq("-release", release)
+    }
+  },
+  scalaVersion := "2.12.21",
+  pluginCrossBuild / sbtVersion := {
+    scalaBinaryVersion.value match {
+      case "2.12" => "1.5.8"
+      case _ => "2.1.4"
+    }
+  },
+  libraryDependencies += "org.apache.rat" % "apache-rat-core" % "0.17",
+  // compile against an old sbt 1.x for compatibility, but test with one that runs on current JDKs
+  scriptedSbt := {
+    scalaBinaryVersion.value match {
+      case "2.12" => "1.13.2"
+      case _ => (pluginCrossBuild / sbtVersion).value
+    }
+  },
   scriptedLaunchOpts ++= Seq("-Xmx1024M", "-Dplugin.version=" + version.value),
-  initialCommands in console := "import org.musigma.sbt.rat._"
+  console / initialCommands := "import org.musigma.sbt.rat._"
 )
 
 lazy val signatureSettings = Seq(
@@ -27,29 +64,29 @@ lazy val signatureSettings = Seq(
   useGpgPinentry := false,
   useGpgAgent := false,
 // override gpg command to as workaround for https://github.com/sbt/sbt-pgp/issues/173
-  PgpKeys.gpgCommand in Global := (baseDirectory.value / "gpg-no-tty").getAbsolutePath
+  Global / PgpKeys.gpgCommand := (baseDirectory.value / "gpg-no-tty").getAbsolutePath
 )
 
 lazy val releaseSettings = Seq(
-  credentials ++= {
-    for {
-      user <- sys.env.get("SONATYPE_USER")
-      pass <- sys.env.get("SONATYPE_PASS")
-    } yield Credentials("Sonatype Nexus Repository Manager", "oss.sonatype.org", user, pass)
-  }.toList,
   publishMavenStyle := true,
-  publishTo := sonatypePublishTo.value,
-  sonatypeProjectHosting := Some(GitHubHosting("jvz", "sbt-rat", "Matt Sicker", "mattsicker@apache.org")),
+  pomIncludeRepository := { _ => false },
+  publishTo := {
+    if (isSnapshot.value) {
+      Some("central-snapshots" at "https://central.sonatype.com/repository/maven-snapshots/")
+    } else {
+      localStaging.value
+    }
+  },
   releaseProcess := Seq(
     checkSnapshotDependencies,
     inquireVersions,
     runClean,
-    releaseStepCommandAndRemaining("^scripted"),
+    releaseStepCommandAndRemaining("+scripted"),
     setReleaseVersion,
     commitReleaseVersion,
     tagRelease,
-    releaseStepCommandAndRemaining("^publishSigned"),
-    releaseStepCommand("sonatypeReleaseAll"),
+    releaseStepCommandAndRemaining("+publishSigned"),
+    releaseStepCommand("sonaRelease"),
     setNextVersion,
     commitNextVersion,
     pushChanges
@@ -57,12 +94,13 @@ lazy val releaseSettings = Seq(
 )
 
 lazy val packageSettings = for (task <- Seq(packageBin, packageSrc, packageDoc))
-  yield mappings in (Compile, task) ++= Seq(
+  yield (Compile / task / mappings) ++= Seq(
     (baseDirectory.value / "LICENSE", "META-INF/LICENSE"),
     (baseDirectory.value / "NOTICE", "META-INF/NOTICE")
   )
 
 lazy val root = (project in file("."))
+  .enablePlugins(SbtPlugin)
   .settings(metadataSettings: _*)
   .settings(buildSettings: _*)
   .settings(signatureSettings: _*)

@@ -15,16 +15,17 @@
  */
 package org.musigma.sbt.rat
 
-import org.apache.rat.analysis.IHeaderMatcher
-import org.apache.rat.analysis.license.FullTextMatchingLicense
-import org.apache.rat.analysis.util.HeaderMatcherMultiplexer
-import org.apache.rat.document.impl.FileDocument
-import org.apache.rat.license.ILicenseFamily
-import org.apache.rat.license.SimpleLicenseFamily
-import org.apache.rat.mp.util.ScmIgnoreParser
+import org.apache.commons.io.function.IOSupplier
+import org.apache.rat.analysis.matchers.FullTextMatcher
+import org.apache.rat.commandline.StyleSheets
+import org.apache.rat.document.{ DocumentName, FileDocument }
+import org.apache.rat.license.{ ILicense, ILicenseFamily }
+import org.apache.rat.license.LicenseSetFactory.LicenseFilter
+import org.apache.rat.config.exclusion.StandardCollection
 import org.apache.rat.report.claim.{ ClaimStatistic => RatReport }
-import org.apache.rat.report.{ IReportable, RatReport => ApacheRatReport }
-import org.apache.rat.{ Report, ReportConfiguration, Defaults => RatDefaults }
+import org.apache.rat.report.claim.ClaimStatistic.Counter
+import org.apache.rat.walker.DirectoryWalker
+import org.apache.rat.{ Defaults => RatDefaults, Reporter, ReportConfiguration }
 
 import sbt.Keys._
 import sbt._
@@ -42,6 +43,8 @@ object SbtRatPlugin extends AutoPlugin {
     val ratCheck = taskKey[Unit]("Performs a release audit check")
 
     val ratReport = taskKey[RatReport]("Generates a release audit report")
+
+    val ratReportExists = taskKey[Unit]("Fails if the rat report file does not exist")
 
     val ratAddDefaultLicenseMatchers = settingKey[Boolean]("Whether to add the default list of license matchers.")
 
@@ -63,22 +66,29 @@ object SbtRatPlugin extends AutoPlugin {
   import autoImport._
 
   override lazy val projectSettings: Seq[Setting[_]] = Seq(
-    ratCheck := SbtRatCheck(
+    ratCheck := Compat.uncached(SbtRatCheck(
       ratReport.value,
       ratTarget.value,
       ratFailBinaries.value,
       streams.value.log
-    ),
-    ratReport := SbtRatReport(
+    )),
+    ratReport := Compat.uncached(SbtRatReport(
       ratTarget.value,
       baseDirectory.value,
       ratAddDefaultLicenseMatchers.value,
       ratLicenseFamilies.value,
       ratLicenses.value,
       ratReportStyle.value,
-      (includeFilter in ratReport).value,
-      (excludeFilter in ratReport).value
-    ),
+      ratParseSCMIgnoresAsExcludes.value,
+      (ratReport / includeFilter).value,
+      (ratReport / excludeFilter).value
+    )),
+    ratReportExists := Compat.uncached {
+      val report = ratTarget.value
+      if (!report.exists) {
+        sys.error(s"missing rat report: $report")
+      }
+    },
     ratAddDefaultLicenseMatchers := true,
     ratLicenseFamilies := Nil,
     ratLicenses := Nil,
@@ -87,35 +97,24 @@ object SbtRatPlugin extends AutoPlugin {
     ratReportStyle := "txt",
     ratTarget := target.value / ("rat." + ratReportStyle.value),
     ratFailBinaries := false,
-    includeFilter in ratReport := AllPassFilter,
-    excludeFilter in ratReport := SbtRatExcludeFilter(
+    ratReport / includeFilter := AllPassFilter,
+    ratReport / excludeFilter := SbtRatExcludeFilter(
       baseDirectory.value,
-      ratExcludes.value,
-      ratParseSCMIgnoresAsExcludes.value
+      ratExcludes.value
     )
   )
 
   override lazy val buildSettings: Seq[Setting[_]] = Nil
 
   override lazy val globalSettings: Seq[Setting[_]] = Seq(
-    aggregate in ratCheck := false,
-    aggregate in ratReport := false
+    ratCheck / aggregate := false,
+    ratReport / aggregate := false
   )
 }
 
 object SbtRatExcludeFilter {
 
-  def apply(baseDir: File, customExclusions: Seq[File], parseSCMIgnores: Boolean) = {
-    val scmExclusionsFilter =
-      if (parseSCMIgnores) {
-        val scmExclusions = ScmIgnoreParser.getExclusionsFromSCM(baseDir).asScala
-        scmExclusions.foldLeft(NothingFilter: sbt.FileFilter) {
-          case (filter: FileFilter, exclusion) => filter || new ExactFilter(exclusion)
-        }
-      } else {
-        NothingFilter
-      }
-
+  def apply(baseDir: File, customExclusions: Seq[File]) = {
     val customExclusionsFilter = customExclusions.foldLeft(NothingFilter: sbt.FileFilter) {
       case (filter: FileFilter, exclusion) => filter || new SimpleFileFilter(file => {
         val rel = baseDir.relativize(file)
@@ -129,71 +128,66 @@ object SbtRatExcludeFilter {
       })
     }
 
-    scmExclusionsFilter || customExclusionsFilter
+    customExclusionsFilter
   }
 }
 
 object SbtRatReport {
 
-  def makeHeaderMatcher(licenses: Seq[(String, String, String)], addDefaultMatchers: Boolean): IHeaderMatcher = {
-    val customHeaders = licenses.map { case (category, family, text) =>
-      val license = new FullTextMatchingLicense()
-      license.setLicenseFamilyCategory(category)
-      license.setLicenseFamilyName(family)
-      license.setFullText(text)
-      license
-    }
-
-    val defaultHeaders = if (addDefaultMatchers) RatDefaults.DEFAULT_MATCHERS.asScala else Nil
-
-    val headerMatcher = new HeaderMatcherMultiplexer((customHeaders ++ defaultHeaders).asJava)
-    headerMatcher
-  }
-
-  def makeLicenseFamilies(families: Seq[String]): Seq[ILicenseFamily] = {
-    families.map { new SimpleLicenseFamily(_) }
-  }
-
   def apply(target: File, baseDir: File,
     addDefaultMatchers: Boolean, families: Seq[String], licenses: Seq[(String, String, String)],
     ratReportStyle: String,
+    parseSCMIgnores: Boolean,
     includeFilter: FileFilter,
     excludeFilter: FileFilter): RatReport = {
 
     val targetDir = target.getAbsoluteFile.getParentFile
     if (!targetDir.exists()) targetDir.mkdirs()
 
-    val inputs: Seq[File] =
-      PathFinder(baseDir).descendantsExcept(includeFilter, excludeFilter)
-        .get
-        .filter { _.isFile }
-        .map { baseDir.relativize(_).get }
-
-    val base = new IReportable {
-      override def run(report: ApacheRatReport): Unit = {
-        report.startReport()
-        inputs.map(new FileDocument(_)).foreach(report.report)
-        report.endReport()
-      }
-    }
-
-    val headerMatcher = makeHeaderMatcher(licenses, addDefaultMatchers)
-    val licenseFamilies = makeLicenseFamilies(families).asJava
-
     val config = new ReportConfiguration
-    config.setApproveDefaultLicenses(addDefaultMatchers)
-    config.setApprovedLicenseNames(licenseFamilies)
-    config.setHeaderMatcher(headerMatcher)
+    val defaults = if (addDefaultMatchers) {
+      RatDefaults.builder().build()
+    } else {
+      RatDefaults.builder().noDefault().build()
+    }
+    config.setFrom(defaults)
 
-    val stylesheet = ratReportStyle match {
-      case "adoc" => SbtRatPlugin.getClass.getResourceAsStream("/META-INF/asciidoc-rat.xsl")
-      case "txt" => RatDefaults.getPlainStyleSheet
-      case _ => RatDefaults.getPlainStyleSheet
+    licenses.foreach { case (category, family, text) =>
+      config.addFamily(
+        ILicenseFamily.builder().setLicenseFamilyCategory(category).setLicenseFamilyName(family))
+      config.addLicense(
+        ILicense.builder().setFamily(category).setName(family).setMatcher(new FullTextMatcher(text)))
     }
 
-    val writer = new java.io.FileWriter(target)
-    val results = Report.report(writer, base, stylesheet, config)
-    results
+    // approve every license whose family name was requested
+    val approved = families.toSet
+    config.getLicenseFamilies(LicenseFilter.ALL).asScala
+      .filter { f => approved.contains(f.getFamilyName) }
+      .foreach { f => config.addApprovedLicenseCategory(f.getFamilyCategory) }
+
+    if (parseSCMIgnores) {
+      config.addExcludedFileProcessor(StandardCollection.STANDARD_SCMS)
+    }
+    // Rat excludes whatever the filter accepts, whereas sbt includes by
+    // include filter and then removes by exclude filter, only for files.
+    config.addExcludedFilter(new java.io.FileFilter {
+      override def accept(file: File): Boolean = {
+        excludeFilter.accept(file) || (file.isFile && !includeFilter.accept(file))
+      }
+    })
+
+    // the walker captures the exclusions, so it must be created after configuring them
+    val baseName = DocumentName.builder(baseDir).build()
+    config.addSource(new DirectoryWalker(new FileDocument(baseName, baseDir, config.getDocumentExcluder(baseName))))
+    config.setOut(target)
+    config.setStyleSheet(ratReportStyle match {
+      case "adoc" => new IOSupplier[java.io.InputStream] {
+        override def get(): java.io.InputStream = SbtRatPlugin.getClass.getResourceAsStream("/META-INF/asciidoc-rat.xsl")
+      }
+      case _ => StyleSheets.PLAIN.getStyleSheet
+    })
+
+    new Reporter(config).output()
   }
 
 }
@@ -206,14 +200,14 @@ object SbtRatCheck {
 
   def apply(report: RatReport, target: File, failBinaries: Boolean, log: Logger): Unit = {
 
-    val numUnApproved = report.getNumUnApproved
+    val numUnApproved = report.getCounter(Counter.UNAPPROVED)
     if (numUnApproved > 0) {
       log.error(s"Unapproved licenses found: $numUnApproved. See full report in $target")
     }
 
     val numUnApprovedBinaries =
       if (failBinaries) {
-        report.getDocumentCategoryMap.asScala.get("binary").map(_.intValue).getOrElse(0)
+        report.getCounter(Counter.BINARIES)
       } else {
         0
       }
