@@ -6,13 +6,13 @@ Release audit tool for sbt. See link:ChangeLog.adoc[changelog].
 
 == Usage
 
-This plugin is built for sbt 0.13.x and 1.x, and it is available as an auto plugin.
+This plugin is built for sbt 1.x and 2.x (Java 8 up to the latest LTS; sbt 2 requires Java 17 or later), and it is available as an auto plugin.
 To add this to your project, add the following to your build:
 
 .project/plugins.sbt
 [source,scala]
 ----
-addSbtPlugin("org.musigma" % "sbt-rat" % "0.7.0")
+addSbtPlugin("org.musigma" % "sbt-rat" % "0.8.0")
 ----
 
 This adds two tasks: `ratCheck` and `ratReport`.

@@ -18,4 +18,4 @@
 # Binary files exist, but ratFailBinaries := false, so ratCheck will succeed
 > ratCheck
 # and it should generate a rat.txt report
-$ exists target/rat.txt
+> ratReportExists

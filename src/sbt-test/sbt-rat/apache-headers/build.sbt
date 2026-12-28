@@ -18,13 +18,12 @@
  */
 
 version := "0.1"
-scalaVersion := "2.12.4"
 
 ratExcludes := Seq(
   file("project/build.properties")
 )
 
-excludeFilter in ratReport := (excludeFilter in ratReport).value || ".gitignore"
+ratReport / excludeFilter := (ratReport / excludeFilter).value || ".gitignore"
 
 ratLicenses := Seq(
   ("BSD3 ", BSD3_LICENSE_NAME, BSD3_LICENSE_TEXT)

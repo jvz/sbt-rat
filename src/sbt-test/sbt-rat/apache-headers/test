@@ -20,4 +20,4 @@
 # then it should succeed
 > ratCheck
 # and it should generate a rat report
-$ exists target/rat.txt
+> ratReportExists
